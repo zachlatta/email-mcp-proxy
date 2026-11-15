@@ -1,0 +1,5 @@
+.git
+.factory-scratch
+.env
+email-mcp-proxy
+coverage.out
