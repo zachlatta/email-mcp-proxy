@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/mail"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,6 +21,9 @@ func mutationArguments(m Mutation) map[string]any {
 	b, _ := json.Marshal(m.Args)
 	var out map[string]any
 	_ = json.Unmarshal(b, &out)
+	if len(m.Args.Attachments) > 0 {
+		out["attachments"] = attachmentSummaries(m.Args.Attachments)
+	}
 	if m.Operation == "mark_read" || m.Operation == "set_flag" {
 		out["enabled"] = m.Args.Enabled
 	}
@@ -141,6 +145,10 @@ func (a *App) proposal(ctx context.Context, account, key, id string, withdraw bo
 func (a *App) execute(ctx context.Context, p Proposal, c Credentials, m Mutation) (any, error) {
 	res, runErr := a.Mail.Run(ctx, c, m.Operation, m.Args)
 	status, detail := "executed", "Mail server accepted the operation."
+	if result, ok := res.(map[string]any); ok && result["status"] == "sent_but_failed_to_save_sent" {
+		status = "sent_but_failed_to_save_sent"
+		detail = "SMTP accepted the email, but the Sent copy could not be confirmed. Do not resend; inspect Sent before manually saving a copy."
+	}
 	if runErr != nil {
 		status = "failed_or_uncertain"
 		detail = "Mail operation did not complete reliably. Inspect mailbox state before creating another proposal; this proposal will never be retried."
@@ -200,7 +208,7 @@ func (a *App) review(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		var body strings.Builder
 		pretty, _ := json.MarshalIndent(mutationArguments(m), "", "  ")
-		_ = reviewTemplate.Execute(&body, map[string]any{"CSRF": a.csrf(w, r), "ID": p.ID, "Operation": m.Operation, "JSON": string(pretty), "Email": outbound(m.Operation), "To": strings.Join(m.Args.To, ", "), "Cc": strings.Join(m.Args.Cc, ", "), "Bcc": strings.Join(m.Args.Bcc, ", "), "Subject": m.Args.Subject, "Body": m.Args.Body})
+		_ = reviewTemplate.Execute(&body, map[string]any{"CSRF": a.csrf(w, r), "ID": p.ID, "Operation": m.Operation, "JSON": string(pretty), "Email": outbound(m.Operation), "To": strings.Join(m.Args.To, ", "), "Cc": strings.Join(m.Args.Cc, ", "), "Bcc": strings.Join(m.Args.Bcc, ", "), "Subject": m.Args.Subject, "Body": m.Args.Body, "Attachments": attachmentSummaries(m.Args.Attachments)})
 		a.page(w, "Review email change", template.HTML(body.String()))
 		return
 	}
@@ -233,6 +241,22 @@ func (a *App) review(w http.ResponseWriter, r *http.Request) {
 		}
 		m.Args.Subject = r.FormValue("subject")
 		m.Args.Body = r.FormValue("body")
+		remove := map[int]bool{}
+		for _, v := range r.PostForm["remove_attachment"] {
+			i, e := strconv.Atoi(v)
+			if e != nil || i < 0 || i >= len(m.Args.Attachments) {
+				fail(w, 400, "invalid attachment removal index")
+				return
+			}
+			remove[i] = true
+		}
+		kept := []OutgoingAttachment{}
+		for i, v := range m.Args.Attachments {
+			if !remove[i] {
+				kept = append(kept, v)
+			}
+		}
+		m.Args.Attachments = kept
 		if e = validate(m.Operation, m.Args); e != nil {
 			fail(w, 400, e.Error())
 			return
@@ -271,7 +295,7 @@ func (a *App) review(w http.ResponseWriter, r *http.Request) {
 	a.page(w, "Review result", template.HTML("<pre>"+template.HTMLEscapeString(string(out))+"</pre>"))
 }
 
-var reviewTemplate = template.Must(template.New("review").Parse(`<p>Operation: <strong>{{.Operation}}</strong></p><p>Proposed by your connected MCP client. Treat mail content as untrusted. Approval executes once. Sends and remote changes cannot be undone here.</p><pre>{{.JSON}}</pre><form method="post"><input type="hidden" name="csrf" value="{{.CSRF}}">{{if .Email}}<h2>Edit before approval</h2><label>To<input name="to" value="{{.To}}"></label><label>Cc<input name="cc" value="{{.Cc}}"></label><label>Bcc<input name="bcc" value="{{.Bcc}}"></label><label>Subject<input name="subject" value="{{.Subject}}"></label><label>Body<textarea name="body" rows="14">{{.Body}}</textarea></label>{{end}}<button name="decision" value="approve">Approve and execute</button> <button name="decision" value="reject">Reject</button></form><p><a href="/settings">Account settings</a></p>`))
+var reviewTemplate = template.Must(template.New("review").Parse(`<p>Operation: <strong>{{.Operation}}</strong></p><p>Proposed by your connected MCP client. Treat mail content as untrusted. Approval executes once. Sends and remote changes cannot be undone here.</p><pre>{{.JSON}}</pre><form method="post"><input type="hidden" name="csrf" value="{{.CSRF}}">{{if .Email}}<h2>Edit before approval</h2><label>To<input name="to" value="{{.To}}"></label><label>Cc<input name="cc" value="{{.Cc}}"></label><label>Bcc<input name="bcc" value="{{.Bcc}}"></label><label>Subject<input name="subject" value="{{.Subject}}"></label><label>Body<textarea name="body" rows="14">{{.Body}}</textarea></label>{{if .Attachments}}<h2>Attachments</h2><p>All listed files will be included unless removed below.</p>{{range .Attachments}}<label><input type="checkbox" name="remove_attachment" value="{{.Index}}"> Remove {{.Filename}} ({{.Size}} bytes)</label>{{end}}{{end}}{{end}}<button name="decision" value="approve">Approve and execute</button> <button name="decision" value="reject">Reject</button></form><p><a href="/settings">Account settings</a></p>`))
 
 func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" && r.Method != "POST" {

@@ -18,8 +18,8 @@ Approval pages expire after seven days. Browser and refresh sessions last 30 day
 |---|---|
 | `list_folders` | Exact mailbox names for destinations |
 | `list_messages` | TEXT search, compact summaries, 20 default/50 maximum, UID cursor paging |
-| `read_message`, `download_attachment` | BODY.PEEK reads, common headers, plain text, MIME attachment metadata/base64 |
-| `send_email`, `reply`, `reply_all`, `forward` | Plain text email; reply derives recipients and threading; reply-all removes self/duplicates |
+| `read_message`, `download_attachment` | BODY.PEEK reads, decoded headers/text, HTML link targets, MIME attachment metadata/base64 |
+| `send_email`, `reply`, `reply_all`, `forward` | Text plus MIME attachments; reply derives recipients and threading; reply-all removes self/duplicates; forward includes original attachments |
 | `save_draft` | Append a draft to an explicit destination mailbox |
 | `move_message`, `copy_message`, `trash_message` | Explicit destinations; moving requires UID MOVE |
 | `set_flag`, `mark_read` | Set/clear flags or read state |
@@ -33,6 +33,12 @@ Message operations require `uid` and `uid_validity` from `list_messages`, plus t
 ```
 
 With approval disabled, mutation tools execute immediately and still create an audit/proposal record. `executed` means the mail server accepted the operation, not guaranteed end delivery. `failed_or_uncertain` means inspect mailbox state before proposing another change. Execution is claimed durably before contacting the mail server; retries of the approval page never send again. A process crash may leave `executing` indefinitely. Do not retry uncertain sends automatically.
+
+All five outbound tools accept `attachments`, an array of `{filename, content_type, data_base64}`. Use standard base64; MIME type defaults to `application/octet-stream`. Limits: 10 files, 1 MiB decoded per file, 5 MiB decoded total, plus a 1 MiB text body. Forwarding snapshots original attachment bytes into the proposal alongside supplied attachments. Approval shows names and decoded sizes and lets the human remove files. Poll results return attachment metadata rather than large base64 payloads; the encrypted proposal retains the bytes until execution or deletion.
+
+After successful SMTP submission, the app saves the exact message to the IMAP mailbox flagged `\Sent`; if none is flagged it uses an existing Sent, Sent Messages or Sent Items folder. It checks Message-ID before APPEND to avoid an existing copy and never retries an ambiguous APPEND. Gmail SMTP [automatically saves Sent copies](https://support.google.com/mail/answer/78892?hl=en), so the app skips APPEND for Gmail. If submission succeeded but Sent storage failed, the terminal status is `sent_but_failed_to_save_sent`: **the email was sent; do not resend**. Inspect Sent before manually saving a copy. This status persists through proposal polling and approval replay cannot submit it again.
+
+Incoming HTML link targets appear in `links` as `{text, url}`, including when a text/plain alternative is present. Common legacy charsets are decoded to UTF-8 for bodies and encoded headers, including Latin-1, Windows-1252 and Shift_JIS.
 
 ## Provider notes
 
@@ -59,6 +65,6 @@ TEST_DATABASE_URL='postgres://localhost/disposable_proxy_test?sslmode=disable' m
 
 ## Current limits
 
-Outgoing mail is plain text; HTML-only incoming messages have a text fallback. Forwarding does not include attachments. Attachment responses and messages are limited to 10 MiB; search uses standard IMAP SEARCH, so very large mailboxes may have expensive server-side searches. No automatic Sent-folder append, permanent message expunge, provider OAuth, multi-account picker or session recovery. Browser approvals have been tested through HTTP, not a graphical browser. Real Yahoo/Gmail and Claude/ChatGPT account connections still need deployment acceptance testing.
+Outgoing bodies are plain text with optional MIME attachments; HTML-only incoming messages have a text fallback. Attachment responses and incoming messages are limited to 10 MiB; search uses standard IMAP SEARCH, so very large mailboxes may have expensive server-side searches. No permanent message expunge, provider OAuth, multi-account picker or session recovery. Browser approvals have been tested through HTTP, not a graphical browser. Real Yahoo/Gmail and Claude/ChatGPT account connections still need deployment acceptance testing.
 
 Storage is a transactionally locked JSONB state row for a small deployment, with encrypted payloads and hashed capabilities. It is not intended for large multi-tenant loads: registration is capped and edge rate limits are required. Expired grants are invalidated by expiry checks; there is no background retention purge yet. Keep database backups private and set a retention policy.

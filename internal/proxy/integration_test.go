@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -35,7 +36,7 @@ func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r.Header.Set("Authorization", "Bearer "+b.token)
 	return http.DefaultTransport.RoundTrip(r)
 }
-func TestRealMailAndMCPHTTP(t *testing.T) {
+func newMailHarness(t *testing.T) (NetworkMail, Credentials, chan []byte, *atomic.Int32, *atomic.Bool) {
 	// Reuse an httptest-generated certificate, trusting its CA, without disabling verification.
 	certServer := httptest.NewTLSServer(http.NotFoundHandler())
 	cert := certServer.TLS.Certificates[0]
@@ -47,7 +48,12 @@ func TestRealMailAndMCPHTTP(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	imapServer := server.New(testBackend{memory.New()})
+	be := memory.New()
+	u, _ := be.Login(nil, "username", "password")
+	u.CreateMailbox("Sent")
+	u.CreateMailbox("Localized sent")
+	failAppend := &atomic.Bool{}
+	imapServer := server.New(sentTestBackend{be, failAppend})
 	go imapServer.Serve(listener)
 	t.Cleanup(func() { imapServer.Close(); listener.Close() })
 	smtpListener, e := tls.Listen("tcp", "127.0.0.1:0", tlsConfig)
@@ -55,7 +61,8 @@ func TestRealMailAndMCPHTTP(t *testing.T) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { smtpListener.Close() })
-	var delivered atomic.Int32
+	delivered := &atomic.Int32{}
+	received := make(chan []byte, 30)
 	go func() {
 		for {
 			conn, e := smtpListener.Accept()
@@ -80,6 +87,7 @@ func TestRealMailAndMCPHTTP(t *testing.T) {
 						io.WriteString(conn, "250 ok\r\n")
 					case strings.HasPrefix(line, "DATA"):
 						io.WriteString(conn, "354 continue\r\n")
+						var data bytes.Buffer
 						for {
 							line, e = br.ReadString('\n')
 							if e != nil {
@@ -88,8 +96,10 @@ func TestRealMailAndMCPHTTP(t *testing.T) {
 							if line == ".\r\n" {
 								break
 							}
+							data.WriteString(strings.TrimPrefix(line, "."))
 						}
 						delivered.Add(1)
+						received <- data.Bytes()
 						io.WriteString(conn, "250 queued\r\n")
 					case strings.HasPrefix(line, "QUIT"):
 						io.WriteString(conn, "221 bye\r\n")
@@ -112,6 +122,10 @@ func TestRealMailAndMCPHTTP(t *testing.T) {
 	if e = mailer.Verify(t.Context(), creds); e != nil {
 		t.Fatal(e)
 	}
+	return mailer, creds, received, delivered, failAppend
+}
+func TestRealMailAndMCPHTTP(t *testing.T) {
+	mailer, creds, _, delivered, _ := newMailHarness(t)
 	a := New("https://proxy.example", random(), NewMemory(), mailer)
 	ac, token, browser := provision(t, a)
 	b, _ := json.Marshal(creds)

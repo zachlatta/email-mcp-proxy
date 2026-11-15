@@ -9,6 +9,7 @@ import (
 	"fmt"
 	imap "github.com/emersion/go-imap"
 	"github.com/emersion/go-imap/client"
+	_ "github.com/emersion/go-message/charset"
 	message "github.com/emersion/go-message/mail"
 	"golang.org/x/net/html"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"net/mail"
 	"net/netip"
 	"net/smtp"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -24,22 +26,23 @@ import (
 
 type Credentials struct{ Username, Password, IMAP, SMTP string }
 type MailArgs struct {
-	Folder      string   `json:"folder,omitempty" jsonschema:"Mailbox name; defaults to INBOX"`
-	UID         uint32   `json:"uid,omitempty" jsonschema:"Message UID from list_messages; never a sequence number"`
-	UIDValidity uint32   `json:"uid_validity,omitempty" jsonschema:"Required for message operations; copy from list_messages"`
-	Query       string   `json:"query,omitempty" jsonschema:"IMAP TEXT search; empty lists all messages"`
-	BeforeUID   uint32   `json:"before_uid,omitempty" jsonschema:"Pagination cursor; return UIDs below this value"`
-	Limit       int      `json:"limit,omitempty" jsonschema:"Page size 1-50; defaults to 20"`
-	Destination string   `json:"destination,omitempty" jsonschema:"Target mailbox for move/copy/rename or draft storage"`
-	To          []string `json:"to,omitempty"`
-	Cc          []string `json:"cc,omitempty"`
-	Bcc         []string `json:"bcc,omitempty"`
-	Subject     string   `json:"subject,omitempty"`
-	Body        string   `json:"body,omitempty" jsonschema:"Plain text email body"`
-	Flag        string   `json:"flag,omitempty" jsonschema:"Flagged, Seen, Answered or Draft"`
-	Enabled     bool     `json:"enabled,omitempty" jsonschema:"true sets a flag; false clears it"`
-	Attachment  int      `json:"attachment,omitempty" jsonschema:"1-based attachment index from read_message"`
-	InReplyTo   string   `json:"in_reply_to,omitempty"`
+	Folder      string               `json:"folder,omitempty" jsonschema:"Mailbox name; defaults to INBOX"`
+	UID         uint32               `json:"uid,omitempty" jsonschema:"Message UID from list_messages; never a sequence number"`
+	UIDValidity uint32               `json:"uid_validity,omitempty" jsonschema:"Required for message operations; copy from list_messages"`
+	Query       string               `json:"query,omitempty" jsonschema:"IMAP TEXT search; empty lists all messages"`
+	BeforeUID   uint32               `json:"before_uid,omitempty" jsonschema:"Pagination cursor; return UIDs below this value"`
+	Limit       int                  `json:"limit,omitempty" jsonschema:"Page size 1-50; defaults to 20"`
+	Destination string               `json:"destination,omitempty" jsonschema:"Target mailbox for move/copy/rename or draft storage"`
+	To          []string             `json:"to,omitempty"`
+	Cc          []string             `json:"cc,omitempty"`
+	Bcc         []string             `json:"bcc,omitempty"`
+	Subject     string               `json:"subject,omitempty"`
+	Body        string               `json:"body,omitempty" jsonschema:"Plain text email body"`
+	Flag        string               `json:"flag,omitempty" jsonschema:"Flagged, Seen, Answered or Draft"`
+	Enabled     bool                 `json:"enabled,omitempty" jsonschema:"true sets a flag; false clears it"`
+	Attachment  int                  `json:"attachment,omitempty" jsonschema:"1-based attachment index from read_message"`
+	InReplyTo   string               `json:"in_reply_to,omitempty"`
+	Attachments []OutgoingAttachment `json:"attachments,omitempty"`
 }
 type Message struct {
 	UID         uint32       `json:"uid"`
@@ -53,8 +56,55 @@ type Message struct {
 	InReplyTo   string       `json:"in_reply_to,omitempty"`
 	Date        string       `json:"date"`
 	Body        string       `json:"body"`
+	Links       []Link       `json:"links,omitempty"`
 	Attachments []Attachment `json:"attachments,omitempty"`
 }
+
+type Link struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
+}
+
+func htmlLinks(s string) []Link {
+	doc, e := html.Parse(strings.NewReader(s))
+	if e != nil {
+		return nil
+	}
+	out := []Link{}
+	var visit func(*html.Node)
+	var text func(*html.Node) string
+	text = func(n *html.Node) string {
+		if n.Type == html.TextNode {
+			return n.Data
+		}
+		var b strings.Builder
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			b.WriteString(text(c))
+		}
+		return b.String()
+	}
+	visit = func(n *html.Node) {
+		if n.Type == html.ElementNode && (n.Data == "script" || n.Data == "style") {
+			return
+		}
+		if n.Type == html.ElementNode && n.Data == "a" {
+			for _, a := range n.Attr {
+				if a.Key == "href" {
+					u, e := url.Parse(strings.TrimSpace(a.Val))
+					if e == nil && (u.Scheme == "https" || u.Scheme == "http" || u.Scheme == "mailto") {
+						out = append(out, Link{Text: strings.TrimSpace(text(n)), URL: u.String()})
+					}
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			visit(c)
+		}
+	}
+	visit(doc)
+	return out
+}
+
 type Attachment struct {
 	Index       int    `json:"index"`
 	Filename    string `json:"filename"`
@@ -245,7 +295,8 @@ func compose(c Credentials, a MailArgs) ([]byte, []string, error) {
 		s = s[76:]
 	}
 	b.WriteString(s + "\r\n")
-	return b.Bytes(), rec, nil
+	raw, e := attachMIME(b.Bytes(), a.Attachments)
+	return raw, rec, e
 }
 
 func composeDraft(c Credentials, a MailArgs) ([]byte, error) {
@@ -326,7 +377,11 @@ func (n NetworkMail) Run(ctx context.Context, c Credentials, op string, a MailAr
 		if e = w.Close(); e != nil {
 			return nil, errors.New("SMTP outcome uncertain; inspect Sent before proposing another send")
 		}
-		return map[string]any{"status": "sent", "recipient_count": len(rec)}, nil
+		copyStatus, copyErr := n.saveSent(ctx, c, b)
+		if copyErr != nil {
+			return map[string]any{"status": "sent_but_failed_to_save_sent", "recipient_count": len(rec), "sent_copy": "failed_or_uncertain", "detail": "SMTP accepted the email, but the Sent copy could not be confirmed. Do not resend. Inspect Sent before manually saving a copy."}, nil
+		}
+		return map[string]any{"status": "sent", "recipient_count": len(rec), "sent_copy": copyStatus}, nil
 	}
 	cl, e := n.imap(ctx, c)
 	if e != nil {
@@ -538,6 +593,7 @@ func parseMessage(raw []byte, a MailArgs, download bool) (any, error) {
 	if m.Body == "" {
 		m.Body = htmlText(htmlBody.String())
 	}
+	m.Links = htmlLinks(htmlBody.String())
 	if download {
 		return nil, errors.New("attachment index not found; call read_message")
 	}

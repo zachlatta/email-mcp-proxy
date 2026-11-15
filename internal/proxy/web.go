@@ -88,7 +88,7 @@ func (a *App) Handler() http.Handler {
 		if strings.HasPrefix(a.Base, "https:") {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 2*1024*1024)
+		r.Body = http.MaxBytesReader(w, r.Body, 10*1024*1024)
 		mux.ServeHTTP(w, r)
 	})
 }
