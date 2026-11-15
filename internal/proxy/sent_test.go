@@ -60,7 +60,7 @@ func (b sentTestBox) CreateMessage(flags []string, date time.Time, body imap.Lit
 	return b.Mailbox.CreateMessage(flags, date, body)
 }
 
-func TestM2SentSpecialUseAndPartialFailure(t *testing.T) {
+func TestSentSpecialUseAndPartialFailure(t *testing.T) {
 	n, c, received, count, fail := newMailHarness(t)
 	args := MailArgs{To: []string{"to@example.com"}, Body: "sent body"}
 	v, e := n.Run(t.Context(), c, "send_email", args)

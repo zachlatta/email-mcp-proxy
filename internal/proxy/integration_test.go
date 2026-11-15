@@ -7,8 +7,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
-	imap "github.com/emersion/go-imap"
-	"github.com/emersion/go-imap/backend"
 	"github.com/emersion/go-imap/backend/memory"
 	"github.com/emersion/go-imap/server"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -22,12 +20,6 @@ import (
 	"testing"
 	"time"
 )
-
-type testBackend struct{ *memory.Backend }
-
-func (b testBackend) Login(info *imap.ConnInfo, username, password string) (backend.User, error) {
-	return b.Backend.Login(info, "username", password)
-}
 
 type bearerTransport struct{ token string }
 

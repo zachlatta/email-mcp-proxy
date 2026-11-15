@@ -50,7 +50,7 @@ func approveHTTP(t *testing.T, base, id, browser string, form url.Values) {
 	}
 }
 
-func TestM1HTTPAttachmentsAllOutboundTools(t *testing.T) {
+func TestHTTPAttachmentsAllOutboundTools(t *testing.T) {
 	n, c, received, _, _ := newMailHarness(t)
 	source := c
 	source.Username = "sender@example.org"
@@ -147,7 +147,7 @@ func TestM1HTTPAttachmentsAllOutboundTools(t *testing.T) {
 	}
 }
 
-func TestM2PartialSendPersistsAndCannotReplay(t *testing.T) {
+func TestPartialSendPersistsAndCannotReplay(t *testing.T) {
 	n, c, received, count, fail := newMailHarness(t)
 	fail.Store(true)
 	a := New("https://proxy.example", random(), NewMemory(), n)

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestM1ComposeAttachmentBytesAndLimits(t *testing.T) {
+func TestComposeAttachmentBytesAndLimits(t *testing.T) {
 	data := []byte{0, 1, 2, 255, 13, 10}
 	a := MailArgs{To: []string{"to@example.com"}, Body: "hello", Attachments: []OutgoingAttachment{{Filename: "sample.bin", ContentType: "application/octet-stream", Data: base64.StdEncoding.EncodeToString(data)}}}
 	for _, draft := range []bool{false, true} {
@@ -48,7 +48,7 @@ func TestM1ComposeAttachmentBytesAndLimits(t *testing.T) {
 	}
 }
 
-func TestM1ProposalAttachmentReviewRemoval(t *testing.T) {
+func TestProposalAttachmentReviewRemoval(t *testing.T) {
 	f := &fakeMail{}
 	a := New("https://proxy.example", random(), NewMemory(), f)
 	ac, token, browser := provision(t, a)
